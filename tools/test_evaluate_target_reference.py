@@ -139,6 +139,143 @@ class GreenQualityTests(unittest.TestCase):
         return EVALUATOR.evaluate(rows, refs, kind="green", observation_source=source,
                                   width=1344, height=760)["regression"]
 
+    def test_precision_recall_count_wrong_location_as_false_positive_and_negative(self):
+        rows = {0: green_row(0), 1: green_row(1, x=90),
+                2: green_row(2, fresh=False, candidates=0),
+                3: green_row(3), 4: green_row(4, fresh=False, candidates=0)}
+        refs = [green_reference(i, "visible" if i < 3 else "absent") for i in rows]
+        stats = self.evaluate(rows, refs)["groups"][0]["green"]
+        self.assertEqual(stats["true_positives"], 1)
+        self.assertEqual(stats["false_positives"], 2)
+        self.assertEqual(stats["false_negatives"], 2)
+        self.assertAlmostEqual(stats["precision"], 1 / 3)
+        self.assertAlmostEqual(stats["recall"], 1 / 3)
+        self.assertAlmostEqual(stats["f1"], 1 / 3)
+
+    def test_undefined_metrics_remain_null_for_excluded_or_negative_only_samples(self):
+        for status in ("uncertain", "pending", "absent"):
+            with self.subTest(status=status):
+                stats = self.evaluate({0: green_row(fresh=False, candidates=0)},
+                                      [green_reference(status=status)])["groups"][0]["green"]
+                for metric in ("precision", "recall", "f1"):
+                    self.assertIsNone(stats[metric])
+        stats = self.evaluate({0: green_row(fresh=False, candidates=0)},
+                              [green_reference()])["groups"][0]["green"]
+        self.assertIsNone(stats["precision"])
+        self.assertEqual(stats["recall"], 0)
+        self.assertEqual(stats["f1"], 0)
+
+    def test_iou_uses_independent_xywh_and_fresh_pretracker_box(self):
+        rows = {0: green_row(0), 1: green_row(1)}
+        rows[0]["pixel_measurement"]["bbox_xywh"] = [46, 76, 8, 8]
+        rows[1]["pixel_measurement"]["bbox_xywh"] = [50, 76, 8, 8]
+        # The posterior must not supply the measured box.
+        rows[0]["green"]["bbox_xywh"] = [0, 0, 1, 1]
+        refs = [green_reference(i, green_bbox=[46, 76, 8, 8]) for i in rows]
+        stats = self.evaluate(rows, refs)["groups"][0]["green"]
+        self.assertEqual(stats["bbox_annotated_visible_frames"], 2)
+        self.assertEqual(stats["matched_bbox_iou_count"], 2)
+        self.assertEqual(stats["sample_results"][0]["bbox_iou"], 1)
+        self.assertAlmostEqual(stats["sample_results"][1]["bbox_iou"], 1 / 3)
+        self.assertAlmostEqual(stats["matched_bbox_iou_mean"], 2 / 3)
+        self.assertAlmostEqual(stats["matched_bbox_iou_median"], 2 / 3)
+        self.assertAlmostEqual(stats["matched_bbox_iou_min"], 1 / 3)
+
+    def test_iou_has_its_own_direct_measurement_matching_condition(self):
+        row = green_row(x=53)
+        row["green"]["center_x"] = 90
+        row["pixel_measurement"]["bbox_xywh"] = [46, 76, 8, 8]
+        ref = green_reference(green_bbox=[46, 76, 8, 8])
+        stats = self.evaluate({0: row}, [ref], source="green")["groups"][0]["green"]
+        self.assertEqual(stats["matched_direct_detections"], 0)
+        self.assertEqual(stats["matched_bbox_iou_count"], 1)
+        self.assertEqual(stats["matched_bbox_iou_mean"], 1)
+
+    def test_missing_boxes_and_unmatched_measurements_never_create_iou(self):
+        rows = {0: green_row(0), 1: green_row(1), 2: green_row(2, x=90),
+                3: green_row(3, predicted=True)}
+        for frame in (1, 2, 3):
+            rows[frame]["pixel_measurement"]["bbox_xywh"] = [46, 76, 8, 8]
+        refs = [green_reference(0, green_bbox=[46, 76, 8, 8]),
+                green_reference(1),
+                green_reference(2, green_bbox=[46, 76, 8, 8]),
+                green_reference(3, green_bbox=[46, 76, 8, 8])]
+        stats = self.evaluate(rows, refs)["groups"][0]["green"]
+        self.assertEqual(stats["bbox_annotated_visible_frames"], 3)
+        self.assertEqual(stats["matched_bbox_iou_count"], 0)
+        self.assertIsNone(stats["matched_bbox_iou_mean"])
+        self.assertTrue(all(item["bbox_iou"] is None for item in stats["sample_results"]))
+
+    def test_invalid_reference_or_fresh_measurement_boxes_reject(self):
+        invalid = ([1, 2, 3], [1, 2, 0, 8], [-1, 2, 8, 8],
+                   [1340, 2, 8, 8], [1, 758, 8, 8],
+                   [1, 2, float("nan"), 8], [True, 2, 8, 8])
+        for box in invalid:
+            with self.subTest(box=box, source="reference"):
+                with self.assertRaisesRegex(ValueError, "green_bbox"):
+                    self.evaluate({0: green_row()}, [green_reference(green_bbox=box)])
+            with self.subTest(box=box, source="measurement"):
+                row = green_row()
+                row["pixel_measurement"]["bbox_xywh"] = box
+                with self.assertRaisesRegex(ValueError, "bbox_xywh"):
+                    self.evaluate({0: row}, [green_reference()])
+        with self.assertRaisesRegex(ValueError, "visible reference"):
+            self.evaluate({0: green_row()},
+                          [green_reference(status="absent", green_bbox=[1, 2, 8, 8])])
+
+    def test_old_references_and_optional_null_boxes_remain_accepted(self):
+        for updates in ({}, {"green_bbox": None}):
+            with self.subTest(updates=updates):
+                stats = self.evaluate({0: green_row()},
+                                      [green_reference(**updates)])["groups"][0]["green"]
+                self.assertEqual(stats["true_positives"], 1)
+                self.assertEqual(stats["bbox_annotated_visible_frames"], 0)
+                self.assertEqual(stats["matched_bbox_iou_count"], 0)
+                self.assertIsNone(stats["matched_bbox_iou_mean"])
+
+    def test_original_p1_without_candidate_telemetry_keeps_unknown_stage(self):
+        rows = {0: green_row(0), 1: green_row(1, fresh=False)}
+        for row in rows.values():
+            del row["candidate_count"]
+            del row["candidates"]
+        stats = self.evaluate(rows, [green_reference(i) for i in rows])["groups"][0]["green"]
+        self.assertEqual(stats["true_positives"], 1)
+        self.assertEqual(stats["false_negatives"], 1)
+        self.assertEqual(stats["candidates_unavailable_frames"], 2)
+        self.assertEqual(stats["unknown_stage_frames"], 1)
+        self.assertIsNone(stats["sample_results"][0]["candidate_count"])
+        self.assertEqual(stats["sample_results"][0]["stage"], "confirmed_matching_location")
+        self.assertIsNone(stats["sample_results"][1]["stage"])
+        self.assertEqual(stats["stage_counts"]["no_candidates"], 0)
+        self.assertEqual(stats["stage_counts"]["candidates_without_confirmed_observation"], 0)
+
+    def test_known_candidate_count_accepts_missing_or_null_legacy_candidate_list(self):
+        for candidates in ({}, {"candidates": None}):
+            with self.subTest(candidates=candidates):
+                row = green_row(fresh=False)
+                del row["candidates"]
+                row.update(candidates)
+                stats = self.evaluate({0: row}, [green_reference()])["groups"][0]["green"]
+                self.assertEqual(stats["candidates_unavailable_frames"], 0)
+                self.assertEqual(stats["unknown_stage_frames"], 0)
+                self.assertEqual(stats["sample_results"][0]["candidate_count"], 1)
+                self.assertEqual(stats["stage_counts"]["candidates_without_confirmed_observation"], 1)
+
+    def test_present_malformed_candidate_telemetry_still_rejects(self):
+        for candidate_fields in ({"candidate_count": None}, {"candidate_count": -1},
+                                 {"candidate_count": True}, {"candidate_count": "1"},
+                                 {"candidates": []},
+                                 {"candidate_count": 1, "candidates": []},
+                                 {"candidate_count": 1, "candidates": {}},
+                                 {"candidate_count": 1, "candidates": "candidate"}):
+            with self.subTest(candidate_fields=candidate_fields):
+                row = green_row()
+                del row["candidate_count"]
+                del row["candidates"]
+                row.update(candidate_fields)
+                with self.assertRaisesRegex(ValueError, "candidate_count"):
+                    self.evaluate({0: row}, [green_reference()])
+
     def test_four_visible_stages_and_wrong_errors_are_retained(self):
         rows = {0: green_row(0, fresh=False, candidates=0),
                 1: green_row(1, fresh=False), 2: green_row(2, x=90),

@@ -1,5 +1,12 @@
 # MaixCAM2 飞镖绿灯与装甲板制导 v0.2
 
+**Historical RM27 M3C checkout (2026-11-11).** RK3576 is the only active
+RM27 onboard platform. Keep this checkout and its evidence for reproduction;
+do not continue M3C development, capture, deployment or platform acceptance
+from the historical procedures below.
+For RM27, this local checkout retains source provenance for the existing
+RK3576 P1 Linux detector; this notice does not change the third-party upstream.
+
 本工程面向 RoboMaster 飞镖视觉。比赛主模式按 **OS04A10 全视野1344×760@180fps** 开发，
 已接入独立VIN异步业务入口；标定和真实目标验收完成前控制保持无效。
 保留 `480×360@60fps` 稳定配置作为回退基线；`640×480` 为画质优先档。v0.2 使用
@@ -671,3 +678,10 @@ M3C/MaixCAM2 schematics and 3D/mechanical files, with a SHA-256 manifest.
 Use `data/shared_m3c_board/raw/` from this checkout; all local aliases share one
 physical collection. Match the document to the actual board revision. Raw files
 are local references supplied separately from Git clones; see the catalog for paths.
+
+## Shared RM27 aircraft model
+
+The current shared simulation aircraft is **ASM2 v1.0.0 (142 g)**.
+For new MuJoCo work, use the **v0.1.0 collision proxy** from the
+[shared aircraft catalog](data/shared_aircraft/README.md).
+Existing experiments retain their pinned model and configuration.

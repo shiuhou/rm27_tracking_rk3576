@@ -344,26 +344,33 @@ LampAppearance lamp_appearance(const uint8_t *rgb, int width, int height,
     const float background_margin = static_cast<float>(boundary_margin / std::max(1, boundary_count));
     const float support_margin = background_margin + 0.20F * (peak_margin - background_margin);
     const float support_luma = background + std::max(2.0F, 0.15F * (peak_luma - background));
-    std::vector<uint8_t> support(static_cast<std::size_t>(side) * side, 0);
-    int seed = -1, seed_margin = -1;
-    for (int dy = -outer; dy <= outer; ++dy) for (int dx = -outer; dx <= outer; ++dx) {
-        const auto *p = rgb + (static_cast<std::size_t>(cy + dy) * width + cx + dx) * 3;
-        const int margin = static_cast<int>(p[1]) - std::max(p[0], p[2]);
-        const float luma = static_cast<float>((77 * p[0] + 150 * p[1] + 29 * p[2]) >> 8);
-        const bool color = margin >= std::max({4.0F, config.lamp_min_green_margin * p[1], support_margin}) &&
+    const auto is_colored = [&](const uint8_t *p, int margin, float luma) {
+        return margin >= std::max({4.0F, config.lamp_min_green_margin * p[1], support_margin}) &&
             luma >= support_luma;
-        const bool core = std::min({p[0], p[1], p[2]}) >= 0.65F * std::max({p[0], p[1], p[2]}) &&
-            p[1] >= 0.85F * peak_green && p[1] + 4 >= std::max(p[0], p[2]) && luma > std::max(0.8F * inside,
-                background + std::max(4.0F, config.lamp_min_relative_contrast * inside));
-        const int index = (dy + outer) * side + dx + outer;
-        support[index] = color || core;
-        if (color && std::abs(dx) <= radius && std::abs(dy) <= radius && margin > seed_margin) {
-            seed = index; seed_margin = margin;
+    };
+    int seed = -1, seed_margin = -1;
+    for (int dy = -radius; dy <= radius; ++dy) {
+        const auto *row = rgb + (static_cast<std::size_t>(cy + dy) * width + cx) * 3;
+        for (int dx = -radius; dx <= radius; ++dx) {
+            const auto *p = row + dx * 3;
+            const int margin = static_cast<int>(p[1]) - std::max(p[0], p[2]);
+            const float luma = static_cast<float>((77 * p[0] + 150 * p[1] + 29 * p[2]) >> 8);
+            if (margin > seed_margin && is_colored(p, margin, luma)) {
+                seed = (dy + outer) * side + dx + outer;
+                seed_margin = margin;
+            }
         }
     }
     if (seed < 0) return result;
-    std::vector<int> component; component.reserve(support.size()); component.push_back(seed);
-    support[seed] = 0;
+    // Classify each neighbor at most once while following the same connected
+    // component. Pixels unreachable from the seed need no support test.
+    const float core_luma_min = std::max(0.8F * inside,
+        background + std::max(4.0F, config.lamp_min_relative_contrast * inside));
+    std::vector<uint8_t> checked(static_cast<std::size_t>(side) * side, 0);
+    checked[seed] = 1;
+    std::vector<int> component;
+    component.reserve(checked.size());
+    component.push_back(seed);
     int min_x = side, min_y = side, max_x = 0, max_y = 0;
     int component_colored = 0, component_strong_colored = 0;
     int component_peak_green = 0, component_peak_luma = 0;
@@ -401,9 +408,22 @@ LampAppearance lamp_appearance(const uint8_t *rgb, int width, int height,
         const double weight = std::max(1.0F,
             static_cast<float>((77 * p[0] + 150 * p[1] + 29 * p[2]) >> 8) - background);
         center_mass += weight; center_x += weight * dx; center_y += weight * dy;
-        for (int oy = -1; oy <= 1; ++oy) for (int ox = -1; ox <= 1; ++ox) {
-            const int neighbor = index + oy * side + ox;
-            if (support[neighbor]) { support[neighbor] = 0; component.push_back(neighbor); }
+        for (int oy = -1; oy <= 1; ++oy) {
+            const auto *row = rgb + (static_cast<std::size_t>(cy + dy + oy) * width + cx + dx) * 3;
+            for (int ox = -1; ox <= 1; ++ox) {
+                const int neighbor = index + oy * side + ox;
+                if (checked[neighbor]) continue;
+                checked[neighbor] = 1;
+                const auto *pixel = row + ox * 3;
+                const int margin = static_cast<int>(pixel[1]) - std::max(pixel[0], pixel[2]);
+                const float luma = static_cast<float>((77 * pixel[0] + 150 * pixel[1] + 29 * pixel[2]) >> 8);
+                if (is_colored(pixel, margin, luma) ||
+                    (std::min({pixel[0], pixel[1], pixel[2]}) >= 0.65F * std::max({pixel[0], pixel[1], pixel[2]}) &&
+                     pixel[1] >= 0.85F * peak_green && pixel[1] + 4 >= std::max(pixel[0], pixel[2]) &&
+                     luma > core_luma_min)) {
+                    component.push_back(neighbor);
+                }
+            }
         }
     }
     // Dark colored edges must not lend their hue to a bright neutral surface.

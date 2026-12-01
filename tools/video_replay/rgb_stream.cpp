@@ -63,6 +63,7 @@ struct Header {
     std::uint64_t epoch, sequence, timestamp_us;
     int width, height, stride;
     std::size_t bytes;
+    bool camera;
 };
 
 Header parse_header(const std::string &line)
@@ -95,18 +96,21 @@ Header parse_header(const std::string &line)
     };
     const std::set<std::string> allowed{
         "protocol", "stream_epoch", "source_sequence", "simulation_timestamp_us",
-        "width", "height", "stride"};
+        "receipt_timestamp_us", "width", "height", "stride"};
     std::set<std::string> seen;
     std::map<std::string, std::string> fields;
     take('{');
-    for (std::size_t index = 0; index < allowed.size(); ++index) {
+    bool camera = false;
+    for (std::size_t index = 0; index < allowed.size() - 1; ++index) {
         if (index) take(',');
         const auto name = text();
         if (!allowed.count(name) || !seen.insert(name).second)
             throw std::runtime_error("unknown/duplicate RGB header field: " + name);
         take(':');
         if (name == "protocol") {
-            if (text() != "rm27-rgb-v1") throw std::runtime_error("unsupported RGB protocol");
+            const auto protocol = text();
+            camera = protocol == "rm27-camera-rgb-v1";
+            if (!camera && protocol != "rm27-rgb-v1") throw std::runtime_error("unsupported RGB protocol");
         } else {
             whitespace();
             const auto start = cursor;
@@ -122,7 +126,10 @@ Header parse_header(const std::string &line)
     Header result{};
     result.epoch = integer(fields, "stream_epoch", 2147483647);
     result.sequence = integer(fields, "source_sequence");
-    result.timestamp_us = integer(fields, "simulation_timestamp_us");
+    if (!seen.count("protocol") || seen.count(camera ? "simulation_timestamp_us" : "receipt_timestamp_us"))
+        throw std::runtime_error("RGB timestamp field differs from protocol");
+    result.camera = camera;
+    result.timestamp_us = integer(fields, camera ? "receipt_timestamp_us" : "simulation_timestamp_us");
     result.width = static_cast<int>(integer(fields, "width", 4096));
     result.height = static_cast<int>(integer(fields, "height", 4096));
     result.stride = static_cast<int>(integer(fields, "stride", 4096 * 3));
@@ -164,6 +171,8 @@ int run(int argc, char **argv)
             throw std::runtime_error("RGB dimensions differ from config; no implicit resize");
         std::uint64_t gap = 0;
         if (detector) {
+            if (header.camera != previous.camera)
+                throw std::runtime_error("RGB protocol changed during the stream");
             if (header.epoch < previous.epoch)
                 throw std::runtime_error("stream epoch reversed");
             if (header.epoch == previous.epoch) {
@@ -206,7 +215,8 @@ int run(int argc, char **argv)
         target.source_received_us = 0;
         target.upstream_missing = stream_gaps += gap;
         dart::stamp_pixel_measurement_source(target, header.sequence, header.timestamp_us,
-            header.timestamp_us, "simulated_camera_source_sequence", "simulation_time_us", true);
+            header.timestamp_us, header.camera ? "application_sequence" : "simulated_camera_source_sequence",
+            header.camera ? "capture_host_receipt_us" : "simulation_time_us", true);
         target.angles_valid = false;
         target.safe_for_control = false;
         target.pose.valid = false;
@@ -216,10 +226,12 @@ int run(int argc, char **argv)
         target.line_of_sight_rate_rad_s = {0, 0};
         target.angular_covariance = {0, 0};
         std::ostringstream extra;
-        extra << ",\"rgb_stream\":{\"protocol\":\"rm27-rgb-v1\",\"source_kind\":\"simulation\""
+        extra << ",\"rgb_stream\":{\"protocol\":\"" << (header.camera ? "rm27-camera-rgb-v1" : "rm27-rgb-v1")
+              << "\",\"source_kind\":\"" << (header.camera ? "camera" : "simulation") << '"'
               << ",\"stream_epoch\":" << header.epoch << ",\"source_sequence\":" << header.sequence
-              << ",\"simulation_timestamp_us\":" << header.timestamp_us
-              << ",\"timestamp_source\":\"simulation_time_us\",\"width\":" << header.width
+              << (header.camera ? ",\"receipt_timestamp_us\":" : ",\"simulation_timestamp_us\":") << header.timestamp_us
+              << ",\"timestamp_source\":\"" << (header.camera ? "capture_host_receipt_us" : "simulation_time_us") << '"'
+              << ",\"width\":" << header.width
               << ",\"height\":" << header.height << ",\"stride\":" << header.stride
               << ",\"pixel_format\":\"RGB3\",\"sequence_gap\":" << gap
               << ",\"host_header_received_us\":" << host_header_received_us

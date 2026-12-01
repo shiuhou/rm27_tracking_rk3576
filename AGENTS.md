@@ -1,5 +1,12 @@
 # MaixCAM2 Tracking and Vision repository instructions
 
+**Historical RM27 M3C checkout (2026-11-11).** RK3576 is the only active
+RM27 onboard platform. Keep this checkout and its evidence for reproduction;
+do not continue M3C development, capture, deployment or platform acceptance
+from the historical procedures below.
+For RM27, this local checkout retains source provenance for the existing
+RK3576 P1 Linux detector; this notice does not change the third-party upstream.
+
 ## Work entry
 
 Read `README.md` first, then read the task-relevant document in `docs/`.

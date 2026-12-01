@@ -72,6 +72,25 @@ def _point(point, width, height, name):
     return [x, y]
 
 
+def _bbox(box, width, height, name):
+    """Validate an optional, source-resolution [x, y, width, height] box."""
+    if not isinstance(box, (list, tuple)) or len(box) != 4:
+        raise ValueError(f"{name} must contain four xywh values")
+    x, y, box_width, box_height = [_finite(value, name) for value in box]
+    if (x < 0 or y < 0 or box_width <= 0 or box_height <= 0
+            or x + box_width > width or y + box_height > height):
+        raise ValueError(f"{name} must have positive size and lie within source dimensions")
+    return [x, y, box_width, box_height]
+
+
+def _bbox_iou(first, second):
+    x, y = max(first[0], second[0]), max(first[1], second[1])
+    right = min(first[0] + first[2], second[0] + second[2])
+    bottom = min(first[1] + first[3], second[1] + second[3])
+    intersection = max(0, right - x) * max(0, bottom - y)
+    return intersection / (first[2] * first[3] + second[2] * second[3] - intersection)
+
+
 def _dimensions(width, height):
     return (_integer(width, "width", 1), _integer(height, "height", 1))
 
@@ -94,6 +113,10 @@ def validate_references(reference, *, width, height):
             raise ValueError(f"Invalid review_state at frame {frame}")
         if ref.get("sample_group", "uniform") not in SAMPLE_GROUPS:
             raise ValueError(f"Invalid sample_group at frame {frame}")
+        if ref.get("green_bbox") is not None:
+            if status != "visible":
+                raise ValueError("green_bbox requires a visible reference")
+            _bbox(ref["green_bbox"], width, height, "green_bbox")
         if status == "visible":
             _point(ref.get("green_center"), width, height, "green_center")
             if _finite(ref.get("green_radius"), "green_radius") <= 0:
@@ -124,6 +147,8 @@ def _fresh_pixel(row, width, height):
                 and not row.get("predicted", False)
                 and not row.get("green", {}).get("predicted", False))
     if observed:
+        if measurement.get("bbox_xywh") is not None:
+            _bbox(measurement["bbox_xywh"], width, height, "pixel_measurement.bbox_xywh")
         if "timestamp_us" in measurement:
             timestamp = _integer(measurement["timestamp_us"], "pixel_measurement.timestamp_us")
             if timestamp != row.get("timestamp_us"):
@@ -150,10 +175,15 @@ def _green_center(row, width, height, *, include_prediction=False):
 def _row_observations(row, width, height):
     if not isinstance(row.get("predicted", False), bool):
         raise ValueError("predicted must be boolean")
-    count = _integer(row.get("candidate_count"), "candidate_count")
-    candidates = row.get("candidates")
-    if candidates is not None and (not isinstance(candidates, list) or len(candidates) != count):
-        raise ValueError("candidate_count does not match candidates")
+    # Original P1 replies predate candidate telemetry. Keep absence distinct
+    # from a measured zero, including when no confirmed pixel is available.
+    count = None
+    if "candidate_count" in row or "candidates" in row:
+        count = _integer(row.get("candidate_count"), "candidate_count")
+        if "candidates" in row:
+            candidates = row["candidates"]
+            if candidates is not None and (not isinstance(candidates, list) or len(candidates) != count):
+                raise ValueError("candidate_count does not match candidates")
     posterior = _green_center(row, width, height, include_prediction=True)
     fresh = _fresh_pixel(row, width, height)
     if fresh is not None and count == 0:
@@ -167,24 +197,27 @@ def _empty_green_stats():
             "wrong_location_detections": 0, "absent_reference_frames": 0,
             "false_detections_on_absent": 0, "uncertain_excluded": 0,
             "pending_excluded": 0, "stage_counts": dict.fromkeys(STAGES, 0),
+            "bbox_annotated_visible_frames": 0, "matched_bbox_iou_count": 0,
+            "candidates_unavailable_frames": 0, "unknown_stage_frames": 0,
             "sample_results": []}
 
 
 def _evaluate_green_group(rows, reference, observation_source, width, height):
     stats = _empty_green_stats()
-    errors, matched_errors = [], []
+    errors, matched_errors, bbox_ious = [], [], []
     for ref in reference:
         frame = ref["frame"]
         row = rows[frame]
         count, fresh, posterior = _row_observations(row, width, height)
         observed = fresh if observation_source == "pixel_measurement" else _green_center(row, width, height)
         stats["sampled_frames"] += 1
+        stats["candidates_unavailable_frames"] += int(count is None)
         item = {"frame": frame, "reference_status": ref["green_status"],
                 "candidate_count": count, "fresh_pixel_observed": fresh is not None,
                 "posterior_valid": posterior is not None,
                 "posterior_predicted": bool(row["green"].get("predicted", False)),
                 "observation_center": observed, "center_error_px": None,
-                "posterior_center_error_px": None, "stage": None}
+                "posterior_center_error_px": None, "bbox_iou": None, "stage": None}
         status = ref["green_status"]
         if ref.get("review_state") == "pending" or status == "pending":
             stats["pending_excluded"] += 1
@@ -198,6 +231,7 @@ def _evaluate_green_group(rows, reference, observation_source, width, height):
             item["evaluation_status"] = "false_output" if observed is not None else "correct_absence"
         else:
             stats["visible_reference_frames"] += 1
+            stats["bbox_annotated_visible_frames"] += int(ref.get("green_bbox") is not None)
             if posterior is not None:
                 item["posterior_center_error_px"] = math.dist(posterior, ref["green_center"])
             if observed is not None:
@@ -214,17 +248,40 @@ def _evaluate_green_group(rows, reference, observation_source, width, height):
                 matched = False
             # Stage attribution always uses the confirmed pre-tracker pixel.
             # The posterior comparison above remains a separate diagnostic.
-            if fresh is None:
-                stage = STAGES[0] if count == 0 else STAGES[1]
-            else:
+            if fresh is not None:
                 fresh_error = math.dist(fresh, ref["green_center"])
                 stage = STAGES[3] if fresh_error <= max(4, ref["green_radius"]) else STAGES[2]
-            stats["stage_counts"][stage] += 1
+            elif count is None:
+                stage = None
+            else:
+                stage = STAGES[0] if count == 0 else STAGES[1]
+            measured_bbox = row["pixel_measurement"].get("bbox_xywh")
+            if stage == STAGES[3] and ref.get("green_bbox") is not None and measured_bbox is not None:
+                item["bbox_iou"] = _bbox_iou(measured_bbox, ref["green_bbox"])
+                bbox_ious.append(item["bbox_iou"])
+            if stage is None:
+                stats["unknown_stage_frames"] += 1
+            else:
+                stats["stage_counts"][stage] += 1
             item["stage"] = stage
             item["fresh_pixel_center_error_px"] = math.dist(fresh, ref["green_center"]) if fresh is not None else None
             item["evaluation_status"] = "matched" if matched else "missed_or_wrong"
         stats["sample_results"].append(item)
     stats["missed_or_wrong"] = stats["visible_reference_frames"] - stats["matched_direct_detections"]
+    # One selected output per frame. A wrong-location output contributes both
+    # a false positive and a false negative. Pending/uncertain labels and
+    # predicted observations remain excluded through the existing filters.
+    tp = stats["matched_direct_detections"]
+    fp = stats["false_detections_on_absent"] + stats["wrong_location_detections"]
+    fn = stats["missed_or_wrong"]
+    stats.update({"true_positives": tp, "false_positives": fp, "false_negatives": fn,
+                  "precision": tp / (tp + fp) if tp + fp else None,
+                  "recall": tp / (tp + fn) if tp + fn else None,
+                  "f1": 2 * tp / (2 * tp + fp + fn) if 2 * tp + fp + fn else None,
+                  "matched_bbox_iou_count": len(bbox_ious),
+                  "matched_bbox_iou_mean": statistics.mean(bbox_ious) if bbox_ious else None,
+                  "matched_bbox_iou_median": statistics.median(bbox_ious) if bbox_ious else None,
+                  "matched_bbox_iou_min": min(bbox_ious) if bbox_ious else None})
     for prefix, values in (("matched", matched_errors), ("all_observed", errors)):
         stats[prefix + "_center_error_median_px"] = statistics.median(values) if values else None
         stats[prefix + "_center_error_max_px"] = max(values) if values else None
