@@ -27,7 +27,7 @@ provenance and separately recorded verification. No AXMODEL backend is implied.
 
 ## Start here for vision teammates
 
-The current RK3576 source is on `main`:
+The current RK3576 collaboration source is on `main`:
 
 ```bash
 git clone --branch main https://github.com/shiuhou/rm27_tracking_rk3576.git
@@ -35,8 +35,8 @@ git clone --branch main https://github.com/shiuhou/rm27_tracking_rk3576.git
 
 Create a feature branch from `main` for changes, and target `main` when opening
 a pull request. Onboard and the pinned combined checkout are in
-`shiuhou/rm27_drones` on `main`. The original `codex/vision-team-review`
-branch remains the source-review snapshot described below.
+`shiuhou/rm27_drones` on `main`. The original `codex/vision-team-review` branch
+retains the earlier review snapshot.
 
 This component owns camera acquisition, payload decoding, preprocessing,
 recording/replay, calibration tools, and the portable green-marker detector and
@@ -614,7 +614,9 @@ the same ARM64 timeout/kill/reap path is checked separately with a declared
 
 Retain native installation for an Ubuntu/Debian-like ARM64 BSP. The following
 commands require board access and BSP-supported package versions; they have
-**not** been run on RK3576:
+not been verified as the installation recipe for the final OS04A10/BSP setup.
+Earlier USB-camera and detector execution on an RK3576 development board is
+recorded separately below:
 
 ```bash
 sudo apt install python3-venv python3-opencv python3-numpy python3-setuptools python3-wheel build-essential linux-libc-dev v4l-utils
@@ -634,14 +636,22 @@ do not replace its ISP/codecs with a pip distribution without checking the BSP.
 
 ## RK3576 camera evidence and first boot
 
+The parent [Onboard milestones](../../onboard/.agents/docs/ROADMAP.md) record
+actual RK3576 USB-camera acquisition, detector execution and recorded-input
+replay under ONB-P1 / ONB-PERCEPTION-02. A 60.084-second 1280×720 MJPG recording
+contains 1,281 processed frames; the later PC stage-diagnostic replay preserves
+their non-timing outputs. This development-camera evidence does not qualify the
+selected OS04A10 module, final carrier/BSP, CSI wiring or Camera–IMU timing.
+The first-boot instructions below apply to that still-unqualified final setup.
+
 The forward camera sensor is **OS04A10**, confirmed by the user with Sipeed's
 camera page. The downward camera is undecided. The parent repository's supplied
 `RK3576/` bundle identifies **Beijing HZHY / 北京合众恒跃**, HZ-CORE-RK3576 and
 HZ-EVM-RK3576. Following the parent's `docs/REAL_HARDWARE.md` DDR5-only reference
 selection, use `01_硬件手册/硬件手册_新版（LPDDR5_CV00)/` for board-specific work:
-**LPDDR5 CV00 core / MV12 carrier**. This selects the documentation; the purchased
-core revision, carrier and installed BSP still need confirmation. No physical
-`/dev/video*` or media node is available on this host. Local source paths below
+**LPDDR5 CV00 core / MV12 carrier**. This selects the documentation; the final
+core/carrier markings and matching BSP still need confirmation. The PC used for
+this documentation check supplies no final-camera device evidence. Local source paths below
 are relative to that `RK3576/` bundle.
 
 The bundle's `01_硬件手册/README (用户设计底板前先看此说明）.txt`
@@ -714,8 +724,9 @@ advertised type, `VIDIOC_ENUM_FRAMESIZES`/`VIDIOC_ENUM_FRAMEINTERVALS`, and
 `VIDIOC_G_FMT` negotiated width/height/FOURCC/field/colorimetry. For multiplanar,
 record num_planes and every plane's bytesperline/sizeimage, plus DQBUF
 bytesused/data_offset and flags. Record G_PARM and QUERYCTRL/G_CTRL or
-QUERY_EXT_CTRL/G_EXT_CTRLS read-only exposure availability/units. These are queries
-to perform on the selected board; none were executed against physical hardware.
+QUERY_EXT_CTRL/G_EXT_CTRLS read-only exposure availability/units. Repeat these
+queries on the final sensor/BSP setup; earlier USB-board observations retain
+their own device identities and do not qualify it.
 
 Copy `configs/recording.example.json` to an ignored artifact path and set the
 verified device/mode; choose `capture_type` from the node capabilities. Keep the
@@ -785,23 +796,23 @@ adapter. No software license has been selected for this repository.
 
 This is an independently versioned repository with `origin` configured as
 `https://github.com/shiuhou/rm27_tracking_rk3576.git` at the owner's request.
-The `main` branch includes the current Linux detector,
-tracker, camera integration and diagnostics prepared from `integrate/onboard-vision`.
-These sources were first published for review at
-`a373bde444c5d5844928be689ef7db38ac84bf36`; `codex/vision-team-review` preserves
-that snapshot. Promotion to `main` updates publication guidance; hardware
-qualification retains its existing scope.
+The November 26 publication placed the Linux detector, tracker, camera
+integration and diagnostics on `main` at
+`8ac514ff27156c75bca974ec821d2de1559b3a36`. The original review snapshot is
+`codex/vision-team-review` at `a373bde444c5d5844928be689ef7db38ac84bf36`.
+The publication receipt is in the parent checkout at
+`.agents/runs/vision_delivery/main-publication.json`; this documentation update
+read that saved receipt and local commit objects, without a fresh remote check.
 Generated media, benchmark logs, virtual environments, build outputs and local
 engineering plans/run records remain ignored.
 
 S1/S2 baseline commit is `e8a9ac85522c9ed70cb68722c6fec8459be3e653`.
 S3/S3.5 extend it with reproducible recordings, calibration and ARM64 preparation.
-Before this promotion, `main` was at
-`1e59b3631e7cdf73ddf91c10c0e25cddcb5799b4` (S3/S3.5), without the current
-`detector/` tree. Published historical branch `m3c_tracking` is at
+Earlier main `1e59b3631e7cdf73ddf91c10c0e25cddcb5799b4` (S3/S3.5) preceded
+the Linux detector publication and remains in main's ancestry. Historical branch `m3c_tracking` is at
 `85a9182a0d9f6ab5dd20c7556a6dccd095deec8d` and contains earlier green-detector
-and host-replay source. The current RK3576 port and diagnostic interface are now
-on `main`.
+and host-replay source. The current RK3576 port and diagnostic interface are on
+`main`; a local checkout can still be on an older branch with uncommitted work.
 The local development branch name `integrate/onboard-vision` is not the team entry.
 Use `git status`, `git log -1` and `git ls-remote --heads origin` to recheck this
 snapshot before relying on a clone. No credentials are stored in this repository.
@@ -863,8 +874,9 @@ cross-compiled ABI results; neither is physical RK3576 validation.
 
 Remaining RK3576 requirements:
 
-- Obtain the board/carrier/BSP details when the user supplies them; forward sensor
-  OS04A10 is selected, downward camera is still undecided.
+- Confirm the final core/carrier markings and BSP against the selected vendor
+  references; retain the development USB board's measured identity separately.
+  Forward sensor OS04A10 is selected, downward camera is still undecided.
 - Qualify the actual driver/media graph, electrical connection, negotiated
   progressive single-planar or one-memory-plane multiplanar mode, colorimetry,
   stride and ISP output. Separate-memory-plane support needs actual format evidence.
